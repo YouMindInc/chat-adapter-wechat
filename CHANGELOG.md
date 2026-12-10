@@ -1,5 +1,11 @@
 # chat-adapter-wechat
 
+## 0.3.7
+
+### Patch Changes
+
+- [#17](https://github.com/YouMindInc/chat-adapter-wechat/pull/17) [`167fca1`](https://github.com/YouMindInc/chat-adapter-wechat/commit/167fca1e22c547e4468d9712e36b33f9959fe721) Thanks [@jasonslyvia](https://github.com/jasonslyvia)! - getupdates 返回 -14（bot token 失效）时暂停轮询 1 小时再重试，不再每 60 秒重试并刷 WARN 日志；恢复后记录一条日志。
+
 ## 0.3.6
 
 ### Patch Changes
