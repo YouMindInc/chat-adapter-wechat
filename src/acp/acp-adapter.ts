@@ -37,7 +37,7 @@ import {
   fileMd5,
   generateFileKey,
 } from "../core/media.js";
-import { IlinkClient } from "./acp-client.js";
+import { IlinkBusinessError, IlinkClient } from "./acp-client.js";
 import type { UploadedMedia, UploadedAttachment } from "./acp-client.js";
 import {
   MessageType,
@@ -70,6 +70,16 @@ const PENDING_QUEUE_MAX_SIZE = 1000;
 /** TTL for entries in the durable pending queue (24h). */
 const PENDING_QUEUE_TTL_MS = 24 * 60 * 60 * 1000;
 const MEDIA_UPLOAD_TIMEOUT_MS = 60_000;
+const STALE_TOKEN_ERRCODE = -14;
+const STALE_TOKEN_PAUSE_MS = 60 * 60 * 1000;
+
+function isStaleTokenError(error: unknown): boolean {
+  return (
+    error instanceof IlinkBusinessError &&
+    error.endpoint === "ilink/bot/getupdates" &&
+    (error.errcode === STALE_TOKEN_ERRCODE || error.ret === STALE_TOKEN_ERRCODE)
+  );
+}
 /**
  * A QR-login session in progress. Returned by `startQrLogin()` so the
  * caller can deliver the QR image immediately and await — or hand off —
@@ -149,6 +159,8 @@ export class WeChatAcpAdapter extends WeChatBaseAdapter {
   private pollingTask: Promise<void> | null = null;
   private pollingTimer: ReturnType<typeof setTimeout> | null = null;
   private consecutivePollingFailures = 0;
+  /** token 进入 -14 失效状态的时间；null 表示正常。 */
+  private staleTokenSince: number | null = null;
   private drainPromise: Promise<void> | null = null;
   /**
    * Set by `disconnect()` to interrupt long-running loops promptly. The
@@ -517,6 +529,13 @@ export class WeChatAcpAdapter extends WeChatBaseAdapter {
       await this.handlePollResponse(response);
 
       this.consecutivePollingFailures = 0;
+      if (this.staleTokenSince !== null) {
+        this.logger.info("Bot token recovered; polling resumed", {
+          botId: this.botId,
+          staleMs: Date.now() - this.staleTokenSince,
+        });
+        this.staleTokenSince = null;
+      }
       if (this.pollingActive) {
         const elapsedMs = Date.now() - pollStartedAt;
         this.scheduleNextPoll(
@@ -563,6 +582,22 @@ export class WeChatAcpAdapter extends WeChatBaseAdapter {
             error: reLoginError,
           });
         }
+      }
+
+      // getupdates 返回 -14 表示 bot token 失效，用户的新消息也收不到，
+      // 短间隔重试不会恢复。与腾讯官方 openclaw-weixin 一致：暂停 1 小时后再试，
+      // 不清除凭据、不触发重新登录。
+      if (isStaleTokenError(error)) {
+        this.consecutivePollingFailures = 0;
+        if (this.staleTokenSince === null) {
+          this.staleTokenSince = Date.now();
+          this.logger.warn("Bot token stale (-14); pausing polling", {
+            botId: this.botId,
+            pauseMs: STALE_TOKEN_PAUSE_MS,
+          });
+        }
+        this.scheduleNextPoll(STALE_TOKEN_PAUSE_MS);
+        return;
       }
 
       this.consecutivePollingFailures++;

@@ -57,7 +57,7 @@ export interface SendMessageResult {
   retriedWithoutContextToken: boolean;
 }
 
-class IlinkBusinessError extends NetworkError {
+export class IlinkBusinessError extends NetworkError {
   readonly endpoint: string;
   readonly ret?: number;
   readonly errcode?: number;
